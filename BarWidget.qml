@@ -18,15 +18,13 @@ BarWidget {
         return (value === undefined || value === null) ? "" : String(value).trim()
     }
 
-    // The session lives with the widget. The shell also mounts Service.qml,
-    // but a third-party bar widget is not given that object: the facade has
-    // no _services map, so the old lookup stayed null and Enter returned
-    // without ever writing the session.
-    Loader {
-        id: lampLoader
-        source: Qt.resolvedUrl("Service.qml")
-    }
-    readonly property var lamp: lampLoader.item
+    // The shell's one Service.qml. The bar used to keep a second copy because
+    // the facade has no _services map; gating the lookup on that map made the
+    // lamp null, but calling serviceFor() itself is allowed and returns the
+    // same object the overlay is given. A second copy could still believe the
+    // lamp was out and start over an open session.
+    property var lampService: null
+    readonly property var lamp: lampService
     readonly property bool lit: lamp ? lamp.lit === true : false
     readonly property string intention: lamp ? (lamp.intention || "") : ""
     readonly property string elapsed: lamp ? (lamp.elapsed || "") : ""
@@ -83,21 +81,35 @@ BarWidget {
         if ("hostWidget" in target) target.hostWidget = root
     }
 
-    // The service is shared with the overlay, so pushing the setting onto it
-    // is what makes both surfaces write to the same place.
-    function pushSettings() {
-        if (root.lamp && "journalDir" in root.lamp)
-            root.lamp.journalDir = root.journalDir
+    // One service, so the journal folder chosen on the bar is the folder the
+    // overlay writes to as well.
+    function attachService() {
+        var shell = root.bar && root.bar.shell
+        if (!shell || typeof shell.serviceFor !== "function")
+            return
+        var found = shell.serviceFor(root.moduleName)
+        if (!found)
+            return
+        if ("journalDir" in found)
+            found.journalDir = root.journalDir
+        if (found !== root.lampService)
+            root.lampService = found
     }
 
-    onJournalDirChanged: pushSettings()
-
-    onBarChanged: injectPanel()
+    onJournalDirChanged: attachService()
+    onBarChanged: {
+        attachService()
+        injectPanel()
+    }
     // The service can resolve after the panel loads; without this the panel
     // holds a null lamp forever and submit() silently does nothing.
-    onLampChanged: {
-        injectPanel()
-        pushSettings()
+    onLampChanged: injectPanel()
+
+    Timer {
+        interval: 200
+        repeat: true
+        running: root.lampService === null
+        onTriggered: root.attachService()
     }
 
     Loader {

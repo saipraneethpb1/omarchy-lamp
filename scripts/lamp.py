@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import json
 import os
 import secrets
@@ -180,18 +181,13 @@ def session_target(session: dict) -> int:
     return clamp_seconds(clamp_seconds(session.get("targetMinutes")) * 60)
 
 
-def load_session() -> dict:
-    """The session on disk, or an unlit one.
+def _decode_session(raw: bytes | None) -> dict:
+    """The session in `raw`, or an unlit one when there is nothing to read.
 
     A malformed file is treated as no session, the way it always was — that is
-    an ordinary accident. A file that fails a safety check is not: it is raised
-    so the caller can say so instead of quietly reporting the lamp as out.
+    an ordinary accident. A file that fails a safety check is raised by the
+    reader before it gets here.
     """
-    dir_fd, _ = open_verified_dir(STATE_DIR, private=True)
-    try:
-        raw = read_verified_file(dir_fd, SESSION_NAME, MAX_SESSION_BYTES)
-    finally:
-        os.close(dir_fd)
     if raw is None:
         return {"lit": False}
     try:
@@ -201,17 +197,18 @@ def load_session() -> dict:
     return data if isinstance(data, dict) else {"lit": False}
 
 
-def save_session(data: dict) -> None:
-    """Write the session atomically, through a temp name nobody can predict.
+def _read_session_fd(dir_fd: int) -> dict:
+    return _decode_session(read_verified_file(dir_fd, SESSION_NAME, MAX_SESSION_BYTES))
 
-    The old temp name was `session.json.tmp`, which anyone able to write into
-    the directory could pre-create as a symlink pointing somewhere else. This
-    one is random and opened O_EXCL, so it is always ours and always new. The
-    payload is fsynced before the rename and the directory after it, so a
-    crash leaves either the previous session or the new one, never a stub.
+
+def _write_session_fd(dir_fd: int, data: dict, canonical: Path) -> None:
+    """Replace the session through `dir_fd`, which the caller already holds.
+
+    The temp name is random and opened O_EXCL, so it is always ours and always
+    new. The payload is fsynced before the rename and the directory after it,
+    so a crash leaves either the previous session or the new one, never a stub.
     """
     payload = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    dir_fd, canonical = open_verified_dir(STATE_DIR, private=True)
     tmp_name = f".{SESSION_NAME}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
     pending = False
     try:
@@ -238,7 +235,39 @@ def save_session(data: dict) -> None:
                 os.unlink(tmp_name, dir_fd=dir_fd)
             except OSError:
                 pass
+
+
+def _locked_session(fn):
+    """Run `fn(dir_fd, canonical)` while holding the session directory.
+
+    The lock is on the directory descriptor, so a light and an extinguish —
+    including one from the bar and one from the overlay — cannot pass the
+    "is it lit?" check and then both write. Closing the descriptor releases it.
+    """
+    dir_fd, canonical = open_verified_dir(STATE_DIR, private=True)
+    try:
+        fcntl.flock(dir_fd, fcntl.LOCK_EX)
+        return fn(dir_fd, canonical)
+    finally:
         os.close(dir_fd)
+
+
+def load_session() -> dict:
+    """The session on disk, or an unlit one.
+
+    A file that fails a safety check is raised so the caller can say so
+    instead of quietly reporting the lamp as out.
+    """
+    return _locked_session(lambda dir_fd, _canonical: _read_session_fd(dir_fd))
+
+
+def save_session(data: dict) -> None:
+    """Write the session atomically, through a temp name nobody can predict.
+
+    The old temp name was `session.json.tmp`, which anyone able to write into
+    the directory could pre-create as a symlink pointing somewhere else.
+    """
+    _locked_session(lambda dir_fd, canonical: _write_session_fd(dir_fd, data, canonical))
 
 
 def resolve_journal_dir(raw) -> Path:
@@ -333,29 +362,49 @@ def cmd_light(intention: str, target_seconds: int = 0) -> int:
         return 2
     if len(intention) > 160:
         intention = intention[:160].rstrip()
-    session = {
-        "lit": True,
-        "intention": intention,
-        "startedAt": now_iso(),
-        "endedAt": None,
-        "close": None,
-        "targetSeconds": clamp_seconds(target_seconds) or None,
-    }
-    save_session(session)
-    print(json.dumps(session, ensure_ascii=False))
-    return 0
+
+    def start(dir_fd: int, canonical: Path) -> int:
+        # Read and replace under one lock. A second start, including one from
+        # a view that still thinks the lamp is out, must not discard the open
+        # session: that session has not been journaled yet.
+        current = _read_session_fd(dir_fd)
+        if current.get("lit") is True:
+            refused = dict(current)
+            refused["error"] = "already-lit"
+            print(json.dumps(refused, ensure_ascii=False))
+            return 1
+        session = {
+            "lit": True,
+            "intention": intention,
+            "startedAt": now_iso(),
+            "endedAt": None,
+            "close": None,
+            "targetSeconds": clamp_seconds(target_seconds) or None,
+        }
+        _write_session_fd(dir_fd, session, canonical)
+        print(json.dumps(session, ensure_ascii=False))
+        return 0
+
+    return _locked_session(start)
 
 
 def cmd_extinguish(close: str, share_dir: Path) -> int:
-    session = load_session()
-    if not session.get("lit"):
+    close = " ".join(close.split()).strip()
+
+    def finish(dir_fd: int, canonical: Path):
+        session = _read_session_fd(dir_fd)
+        if not session.get("lit"):
+            return None
+        session["lit"] = False
+        session["endedAt"] = now_iso()
+        session["close"] = close or None
+        _write_session_fd(dir_fd, session, canonical)
+        return session
+
+    session = _locked_session(finish)
+    if session is None:
         print(json.dumps({"error": "not-lit", "lit": False}))
         return 1
-    close = " ".join(close.split()).strip()
-    session["lit"] = False
-    session["endedAt"] = now_iso()
-    session["close"] = close or None
-    save_session(session)
 
     started = session.get("startedAt") or "?"
     ended = session.get("endedAt") or "?"

@@ -30,6 +30,13 @@ Item {
 
     readonly property url helper: Qt.resolvedUrl("scripts/lamp.py")
 
+    // Bumped when a light or extinguish starts. A status read that began
+    // earlier still describes the previous session; applying it would show
+    // the lamp as out, and the next Enter would start over the one still
+    // burning.
+    property int generation: 0
+    property int statusGeneration: 0
+
     function helperPath() {
         return helper.toString().replace("file://", "")
     }
@@ -49,7 +56,7 @@ Item {
         running: true
         command: ["python3", root.helperPath(), "status"]
         stdout: StdioCollector {
-            onStreamFinished: root.applyPayload(this.text)
+            onStreamFinished: root.noteStatus(this.text)
         }
     }
 
@@ -80,11 +87,24 @@ Item {
         root.overtime = root.lit && Model.isOvertime(root.startedAt, root.targetSeconds)
     }
 
-    function refresh() {
-        if (reader.running)
+    function noteStatus(text) {
+        if (root.statusGeneration !== root.generation)
             return
+        root.applyPayload(text)
+    }
+
+    function refresh() {
+        if (reader.running || writer.running)
+            return
+        root.statusGeneration = root.generation
         reader.command = ["python3", root.helperPath(), "status"]
         reader.running = true
+    }
+
+    function beginWrite(command) {
+        root.generation += 1
+        writer.command = command
+        writer.running = true
     }
 
     function light(text, seconds) {
@@ -97,8 +117,7 @@ Item {
         if (target > 0)
             command.push("--for", String(target))
         command.push(intention)
-        writer.command = command
-        writer.running = true
+        root.beginWrite(command)
     }
 
     function extinguish(closeText) {
@@ -109,8 +128,7 @@ Item {
         if (root.journalDir.length)
             command.push("--journal-dir", root.journalDir)
         command.push(closeText || "")
-        writer.command = command
-        writer.running = true
+        root.beginWrite(command)
     }
 
     function toggleOverlay() {

@@ -5,10 +5,14 @@ Run: python3 scripts/test_lamp.py
 """
 
 import importlib.util
+import io
+import json
 import os
 import stat
 import tempfile
+import threading
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 _spec = importlib.util.spec_from_file_location(
@@ -275,6 +279,67 @@ class SaveSessionFailureTests(unittest.TestCase):
         leftovers = [p.name for p in self.state.iterdir() if p.name.endswith(".tmp")]
         self.assertEqual(leftovers, [])
         self.assertEqual(lamp.load_session()["intention"], "before")
+
+
+class StaleStartTests(unittest.TestCase):
+    """A second start must not discard a session that has not been journaled."""
+
+    def setUp(self):
+        self._tmp = scratch()
+        self.state = Path(self._tmp.name) / "state"
+        self._saved = lamp.STATE_DIR
+        lamp.STATE_DIR = self.state
+
+    def tearDown(self):
+        lamp.STATE_DIR = self._saved
+        self._tmp.cleanup()
+
+    def _light(self, intention, seconds=0):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = lamp.cmd_light(intention, seconds)
+        return code, json.loads(buf.getvalue())
+
+    def test_second_light_keeps_the_open_session(self):
+        code, started = self._light("first session", 1500)
+        self.assertEqual(code, 0)
+        self.assertNotIn("error", started)
+
+        code, refused = self._light("stale start", 60)
+        self.assertEqual(code, 1)
+        self.assertEqual(refused["error"], "already-lit")
+        self.assertEqual(refused["intention"], "first session")
+        self.assertEqual(refused["startedAt"], started["startedAt"])
+        self.assertTrue(refused["lit"])
+
+        saved = lamp.load_session()
+        self.assertEqual(saved["intention"], "first session")
+        self.assertEqual(saved["startedAt"], started["startedAt"])
+        self.assertNotIn("error", saved)
+
+    def test_concurrent_lights_leave_one_session(self):
+        barrier = threading.Barrier(2)
+        found = []
+
+        def go(intention):
+            barrier.wait()
+            # cmd_light prints the session. Leave that on the real stdout:
+            # redirecting it per thread races the two captures together.
+            code = lamp.cmd_light(intention, 60)
+            found.append((code, intention))
+
+        threads = [threading.Thread(target=go, args=(name,)) for name in ("one", "two")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        codes = sorted(item[0] for item in found)
+        self.assertEqual(codes, [0, 1])
+        saved = lamp.load_session()
+        self.assertTrue(saved["lit"])
+        winner = [item for item in found if item[0] == 0][0]
+        self.assertEqual(winner[1], saved["intention"])
 
 
 class ResolveJournalDirTests(unittest.TestCase):

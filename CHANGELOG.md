@@ -7,7 +7,19 @@ Also published as [GitHub releases](https://github.com/saipraneethpb1/omarchy-la
 Lamp installs as a git checkout, so `omarchy plugin update saipraneethpb1.lamp`
 moves you to the latest commit on `main` rather than to a tagged release. Tags
 are here for pinning: `git -C ~/.config/omarchy/plugins/saipraneethpb1.lamp
-checkout v1.1.4`.
+checkout v1.1.5`.
+
+## 1.1.5 — 2026-12-06
+
+### Fixed
+
+- **The bar and the overlay could each hold a different session.** Starting
+  from the one that was behind replaced the open session without writing it
+  to the journal. Both surfaces now use the shell's single session, and a
+  second start is refused while one is still burning. The journal folder
+  chosen on the bar is the folder the overlay writes to as well.
+- A status read that finished after a light or an extinguish could paint the
+  lamp as out again. That read is dropped.
 
 ## 1.1.4 — 2026-12-06
 
