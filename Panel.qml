@@ -11,7 +11,9 @@ Panel {
 
     property var anchorItem: null
     property var hostWidget: null
-    property var lamp: null
+    // Read the widget's session live. A one-time assignment captured null
+    // while the service was still loading and Enter then returned forever.
+    readonly property var lamp: hostWidget && hostWidget.lamp ? hostWidget.lamp : null
 
     readonly property bool lit: lamp ? lamp.lit === true : false
     readonly property string intention: lamp ? (lamp.intention || "") : ""
@@ -91,14 +93,12 @@ Panel {
     // is unblocked, so it has to stand down for every control in the form, not
     // just the sentence field — otherwise tabbing onto a preset hands the keys
     // straight back to the catcher.
-    readonly property bool formHasFocus: {
-        const chain = root.focusChain
-        for (let i = 0; i < chain.length; i++) {
-            if (chain[i] && chain[i].activeFocus)
-                return true
-        }
-        return false
-    }
+    // Spelled out so the binding depends on each control's focus. A loop over
+    // the chain can miss those updates, leave the key catcher unblocked, and
+    // let it swallow Enter before the field ever sees it.
+    readonly property bool formHasFocus: field.activeFocus
+        || preset25.activeFocus || preset50.activeFocus || preset90.activeFocus
+        || hoursField.activeFocus || minutesField.activeFocus || secondsField.activeFocus
 
     function handleTab(event) {
         if (event.key !== Qt.Key_Tab && event.key !== Qt.Key_Backtab)
@@ -111,7 +111,7 @@ Panel {
     function submit() {
         if (!lamp)
             return
-        const text = root.draft.trim()
+        const text = (field.text || root.draft || "").trim()
         if (root.lit) {
             lamp.extinguish(text)
             field.clear()
@@ -129,14 +129,19 @@ Panel {
 
     // KeyboardPanel forces focus once, on open. That fires before the
     // layer-shell surface finishes its keyboard-focus prime (~75ms), so the
-    // field can come up without a caret. Keep asking until it takes.
+    // field can come up without a caret. Keep asking until some control
+    // actually holds focus, then stop. Asking past that steals the caret
+    // back from the timer row.
     Timer {
         id: focusRetry
         interval: 50
         repeat: true
         property int remaining: 0
         onTriggered: {
-            if (field.activeFocus || remaining <= 0) {
+            // Stop as soon as any control holds focus. This used to keep
+            // forcing the sentence field for the whole retry, so a click or
+            // Tab into the timer row was yanked back every 50ms.
+            if (remaining <= 0 || root.formHasFocus) {
                 stop()
                 return
             }
@@ -164,6 +169,8 @@ Panel {
             blocked: root.formHasFocus
             onCloseRequested: root.close()
             onTabRequested: function(direction) { root.switchPanel(direction) }
+            onReturnRequested: root.submit()
+            onActivateRequested: function(modifiers) { root.submit() }
 
             Column {
                 id: content
@@ -204,6 +211,8 @@ Panel {
 
                     onTextChanged: root.draft = text
                     onAccepted: root.submit()
+                    Keys.onReturnPressed: function(event) { root.submit(); event.accepted = true }
+                    Keys.onEnterPressed: function(event) { root.submit(); event.accepted = true }
                     Keys.onEscapePressed: root.close()
                     Keys.onDownPressed: if (!root.lit) hoursField.forceActiveFocus()
                     Keys.onPressed: function(event) { root.handleTab(event) }
@@ -227,15 +236,36 @@ Panel {
                         selected: chip.picked
                         foreground: root.barForeground
                         fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+
+                        // Return and Space arrive here, because Button turns both
+                        // into clicked(). The first press selects the duration.
+                        // The next one — Enter after 25m is already chosen —
+                        // lights the session instead of clearing it again.
                         onClicked: {
-                            if (chip.picked) root.clearTarget()
-                            else root.setTarget(0, chip.minutes, 0)
-                            // A mouse click leaves focus nowhere useful, so send
-                            // it back to the sentence. A keyboard press should
-                            // stay put, or Tab would throw you to the top again.
-                            if (!chip.activeFocus)
-                                field.forceActiveFocus()
+                            if (!chip.picked) {
+                                root.setTarget(0, chip.minutes, 0)
+                                return
+                            }
+                            root.submit()
                         }
+
+                        // Button takes focus itself before it emits clicked(),
+                        // so a mouse click used to strand the keyboard on the
+                        // chip. Enter then toggled the duration off and on
+                        // instead of lighting. Take the click here, then hand
+                        // focus back to the sentence, where Enter lights.
+                        // hoverEnabled stays off so the button still sees hover.
+                        MouseArea {
+                            anchors.fill: parent
+                            z: 1
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (!chip.picked)
+                                    root.setTarget(0, chip.minutes, 0)
+                                field.forceActiveFocus()
+                            }
+                        }
+
                         Keys.onUpPressed: field.forceActiveFocus()
                         Keys.onDownPressed: hoursField.forceActiveFocus()
                         Keys.onEscapePressed: root.close()
@@ -263,7 +293,13 @@ Panel {
                         inputMethodHints: Qt.ImhDigitsOnly
                         validator: IntValidator { bottom: 0; top: 999 }
 
+                        // onAccepted does not fire while a field is empty: the
+                        // validator calls that Intermediate, not Acceptable.
+                        // Enter still means light, including from a blank box
+                        // next to one that holds the time.
                         onAccepted: root.submit()
+                        Keys.onReturnPressed: function(event) { root.submit(); event.accepted = true }
+                        Keys.onEnterPressed: function(event) { root.submit(); event.accepted = true }
                         Keys.onEscapePressed: root.close()
                         // Arrows still walk the form; Tab does too, and steps
                         // out to the neighbouring panel at either end.

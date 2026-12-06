@@ -7,7 +7,26 @@ Also published as [GitHub releases](https://github.com/saipraneethpb1/omarchy-la
 Lamp installs as a git checkout, so `omarchy plugin update saipraneethpb1.lamp`
 moves you to the latest commit on `main` rather than to a tagged release. Tags
 are here for pinning: `git -C ~/.config/omarchy/plugins/saipraneethpb1.lamp
-checkout v1.1.3`.
+checkout v1.1.4`.
+
+## 1.1.4 — 2026-12-06
+
+### Fixed
+
+- **A session could not be started at all.** The bar looked the shared
+  service up through the shell's private `_services` map, which plugins are
+  no longer given, so Enter returned without writing a session. The bar now
+  keeps the session itself. Enter after a chosen preset lights it instead of
+  clearing the time.
+- **Enter after a duration did not light the lamp.** Clicking `25m`, `50m`, or
+  `1h 30m` left the keyboard on that preset. Enter then cleared the time and
+  the next Enter put it back, on the bar and on the overlay. A click now
+  returns to the sentence, where Enter lights, and Enter on a duration that
+  is already chosen lights it too. Enter in an empty hours or seconds box
+  lights as well; it used to do nothing because the number check rejected a
+  blank field.
+- The caret retry kept stealing focus back to the sentence for a second and a
+  half, so Tab or a click into the timer row bounced back and forth.
 
 ## 1.1.3 — 2026-09-08
 

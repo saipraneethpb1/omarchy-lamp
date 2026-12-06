@@ -13,11 +13,51 @@ Item {
     property bool opened: false
     property string draft: ""
 
-    // Same Service.qml instance the bar widget reads, so lighting or
-    // extinguishing here moves the bar too. Reading shell._services keeps the
-    // binding live until the service actually loads — see BarWidget.qml.
-    readonly property var lamp: (shell && shell._services)
-        ? shell.serviceFor("saipraneethpb1.lamp") : null
+    // Injected by the shell on load when the property exists. The facade's
+    // serviceFor() is the fallback: it has no _services map, so the old
+    // guard never called it and the overlay could not light a session.
+    property var service: null
+
+    function lookupLamp() {
+        if (root.service)
+            return root.service
+        if (root.shell && typeof root.shell.serviceFor === "function")
+            return root.shell.serviceFor("saipraneethpb1.lamp") || null
+        return null
+    }
+
+    property var lamp: null
+
+    function attachLamp() {
+        var found = lookupLamp()
+        if (found && found !== root.lamp)
+            root.lamp = found
+    }
+
+    Timer {
+        id: lampHunt
+        interval: 200
+        repeat: true
+        property int tries: 40
+        onTriggered: {
+            root.attachLamp()
+            tries -= 1
+            if (root.lamp !== null || tries <= 0)
+                stop()
+        }
+    }
+
+    function huntLamp() {
+        attachLamp()
+        if (root.lamp === null && !lampHunt.running) {
+            lampHunt.tries = 40
+            lampHunt.start()
+        }
+    }
+
+    onServiceChanged: huntLamp()
+    onShellChanged: huntLamp()
+    Component.onCompleted: huntLamp()
     readonly property bool lit: lamp ? lamp.lit === true : false
     readonly property string intention: lamp ? (lamp.intention || "") : ""
     readonly property string elapsed: lamp ? (lamp.elapsed || "") : ""
@@ -104,7 +144,7 @@ Item {
     function submit() {
         if (!lamp)
             return
-        const text = root.draft.trim()
+        const text = (field.text || root.draft || "").trim()
         if (root.lit) {
             lamp.extinguish(text)
             field.clear()
@@ -131,7 +171,17 @@ Item {
         repeat: true
         property int remaining: 0
         onTriggered: {
-            if (field.activeFocus || remaining <= 0) {
+            // Same as the bar panel: once the card holds focus, stop pulling
+            // the caret back to the sentence.
+            let held = false
+            const chain = root.focusChain
+            for (let i = 0; i < chain.length; i++) {
+                if (chain[i] && chain[i].activeFocus) {
+                    held = true
+                    break
+                }
+            }
+            if (remaining <= 0 || held) {
                 stop()
                 return
             }
@@ -321,8 +371,11 @@ Item {
                                 activeFocusOnTab: true
 
                                 function activate() {
-                                    if (chip.picked) root.clearTarget()
-                                    else root.setTarget(0, chip.minutes, 0)
+                                    if (!chip.picked) {
+                                        root.setTarget(0, chip.minutes, 0)
+                                        return
+                                    }
+                                    root.submit()
                                 }
 
                                 Text {
@@ -395,6 +448,8 @@ Item {
                                     validator: IntValidator { bottom: 0; top: 999 }
 
                                     onAccepted: root.submit()
+                                    Keys.onReturnPressed: function(event) { root.submit(); event.accepted = true }
+                                    Keys.onEnterPressed: function(event) { root.submit(); event.accepted = true }
                                     Keys.onEscapePressed: root.dismiss()
                                     Keys.onDownPressed: root.moveFocus(1)
                                     Keys.onUpPressed: root.moveFocus(-1)

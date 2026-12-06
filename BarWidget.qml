@@ -18,14 +18,15 @@ BarWidget {
         return (value === undefined || value === null) ? "" : String(value).trim()
     }
 
-    // The one Service.qml instance the shell mounts for this plugin, shared
-    // with the overlay so both surfaces show the same flame. serviceFor() is a
-    // plain function, so the binding also reads shell._services — that property
-    // is reassigned wholesale when a service loads (shell.qml), which is what
-    // makes this re-evaluate once the service is ready. If that internal name
-    // ever goes away, lamp stays null and the widget renders its unlit state.
-    readonly property var lamp: (bar && bar.shell && bar.shell._services)
-        ? bar.shell.serviceFor("saipraneethpb1.lamp") : null
+    // The session lives with the widget. The shell also mounts Service.qml,
+    // but a third-party bar widget is not given that object: the facade has
+    // no _services map, so the old lookup stayed null and Enter returned
+    // without ever writing the session.
+    Loader {
+        id: lampLoader
+        source: Qt.resolvedUrl("Service.qml")
+    }
+    readonly property var lamp: lampLoader.item
     readonly property bool lit: lamp ? lamp.lit === true : false
     readonly property string intention: lamp ? (lamp.intention || "") : ""
     readonly property string elapsed: lamp ? (lamp.elapsed || "") : ""
@@ -80,7 +81,6 @@ BarWidget {
         if ("bar" in target) target.bar = root.bar
         if ("anchorItem" in target) target.anchorItem = button
         if ("hostWidget" in target) target.hostWidget = root
-        if ("lamp" in target) target.lamp = root.lamp
     }
 
     // The service is shared with the overlay, so pushing the setting onto it
